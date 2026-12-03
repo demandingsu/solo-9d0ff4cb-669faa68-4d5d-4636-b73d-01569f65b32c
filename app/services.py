@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import json
+import secrets
 import shutil
 import sqlite3
 from pathlib import Path
@@ -28,6 +29,17 @@ ROLE_LABELS = {"prev": "紧邻前格", "next": "紧邻后格"}
 
 class OrderConfirmed(RuntimeError):
     """订单已经确认接片，不允许再上传补拍照。"""
+
+
+class ShareSelectionError(ValueError):
+    """签发看片链接时勾选集合无效（典型：选中的格已被删除）。
+
+    抛出时不写 shares / share_items 任何记录、不复制快照，即「这次不发链接」。
+    """
+
+    def __init__(self, message: str, missing: list[str] | None = None) -> None:
+        super().__init__(message)
+        self.missing = missing or []
 
 
 # ---------------------------------------------------------------------------
@@ -573,3 +585,172 @@ def delete_order(db: sqlite3.Connection, order_id: str) -> None:
     db.commit()
     # 快照与补拍照随单删除；当前镜头的画格文件在 frames 目录，不受影响
     shutil.rmtree(current_app.config["ORDERS_DIR"] / order_id, ignore_errors=True)
+
+
+# ---------------------------------------------------------------------------
+# 免登录看片链接：签发即固化「选中照片 + 顺序」的独立快照
+# ---------------------------------------------------------------------------
+#
+# 与补拍单快照同一思路：签发瞬间把每张选中画格的字节复制到
+# images/shares/<share_id>/items/<item_id>/frame.png，并在 share_items 里
+# 记录 seq（签发时在镜头中的位置顺序）与 sha256。此后：
+#   - 镜头换图 / 调序 / 删格都只动 frames 表与 frames 目录，不碰 share 快照；
+#   - 公开播放器 / 图片路由只认 token + seq 与快照文件；
+#   - 撤回只置 revoked_at，公开页面与图片路由随即 404。
+# 签发前若有选中格已不存在，直接抛 ShareSelectionError —— 不建行、不复制，
+# 由界面提示剪辑师重新勾选，本次不发链接。
+
+def _share_image_url(token: str, seq: int, sha: str) -> str:
+    return f"/share/{token}/frames/{seq}?v={short_sha(sha, 12)}"
+
+
+def share_dict(row: sqlite3.Row | dict) -> dict[str, Any]:
+    return {
+        "id": row["id"],
+        "token": row["token"],
+        "name": row["name"],
+        "frame_count": int(row["frame_count"]),
+        "created_at": row["created_at"],
+        "revoked_at": row["revoked_at"],
+        "active": row["revoked_at"] is None,
+        "view_path": f"/view/{row['token']}",
+    }
+
+
+def get_share(db: sqlite3.Connection, share_id: str) -> sqlite3.Row | None:
+    return db.execute("SELECT * FROM shares WHERE id = ?", (share_id,)).fetchone()
+
+
+def get_share_by_token(db: sqlite3.Connection, token: str) -> sqlite3.Row | None:
+    return db.execute("SELECT * FROM shares WHERE token = ?", (token,)).fetchone()
+
+
+def list_shares(db: sqlite3.Connection) -> list[dict[str, Any]]:
+    rows = db.execute("SELECT * FROM shares ORDER BY created_at DESC, rowid DESC").fetchall()
+    return [share_dict(r) for r in rows]
+
+
+def create_share(db: sqlite3.Connection, name: str | None, frame_ids: list[str]) -> sqlite3.Row:
+    """签发一条看片链接。返回 shares 行；勾选为空或含已删格时抛 ValueError。"""
+    ids = _dedupe(frame_ids)
+    if not ids:
+        raise ValueError("请至少勾选一个画格再发看片链接")
+
+    frames = list_frames(db)
+    by_id = {f["id"]: f for f in frames}
+    missing = [fid for fid in ids if fid not in by_id]
+    if missing:
+        # 关键：先校验完所有选中格，再做任何写入 —— 本次绝不签发链接
+        raise ShareSelectionError(
+            f"勾选的画格中有 {len(missing)} 格已被删除，无法按原样签发；"
+            "请返回镜头页重新勾选当前画格后再发链接（本次未生成看片链接）。",
+            missing=missing,
+        )
+
+    # 播放顺序以签发时镜头顺序（position）为准；表单按 DOM 顺序提交，与此一致
+    selected = sorted((by_id[fid] for fid in ids), key=lambda f: f["position"])
+
+    seq_no = int(db.execute("SELECT COUNT(*) AS c FROM shares").fetchone()["c"]) + 1
+    share_id = new_id("sh")
+    # token_urlsafe(24) ≈ 192 bit 熵，不可猜测；URL 中不含 / + = 等需转义字符
+    token = secrets.token_urlsafe(24)
+    share_name = (name or "").strip()[:80] or f"看片片段-{seq_no:03d}"
+    ts = now_iso()
+
+    shares_dir: Path = current_app.config["SHARES_DIR"]
+    db.execute(
+        """INSERT INTO shares (id, token, name, frame_count, created_at, revoked_at)
+           VALUES (?, ?, ?, ?, ?, NULL)""",
+        (share_id, token, share_name, len(selected), ts),
+    )
+
+    for seq, frame in enumerate(selected):
+        item_id = new_id("si")
+        snapshot = shares_dir / share_id / "items" / item_id / "frame.png"
+        save_bytes(snapshot, read_bytes(frame["image_path"]))
+        db.execute(
+            """INSERT INTO share_items
+               (id, share_id, seq, frame_id, orig_name, snapshot_path, sha256, width, height)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (item_id, share_id, seq, frame["id"], frame["orig_name"],
+             str(snapshot), frame["sha256"], frame["width"], frame["height"]),
+        )
+
+    db.commit()
+    return get_share(db, share_id)  # type: ignore[return-value]
+
+
+def revoke_share(db: sqlite3.Connection, share_id: str) -> dict[str, Any]:
+    """单独撤回一条链接（幂等）。撤回后公开页面与图片地址立即 404。"""
+    share = get_share(db, share_id)
+    if share is None:
+        raise LookupError(f"看片链接不存在：{share_id}")
+    if share["revoked_at"] is None:
+        db.execute("UPDATE shares SET revoked_at = ? WHERE id = ?", (now_iso(), share_id))
+        db.commit()
+    return share_dict(get_share(db, share_id))  # type: ignore[arg-type]
+
+
+def _share_item_rows(db: sqlite3.Connection, share_id: str) -> list[sqlite3.Row]:
+    return db.execute(
+        "SELECT * FROM share_items WHERE share_id = ? ORDER BY seq ASC, rowid ASC",
+        (share_id,),
+    ).fetchall()
+
+
+def build_share_view(db: sqlite3.Connection, token: str) -> dict[str, Any] | None:
+    """免登录看片页的数据；token 不存在或已撤回 → None（路由渲染失效页 404）。"""
+    share = get_share_by_token(db, token)
+    if share is None or share["revoked_at"] is not None:
+        return None
+    frames = [
+        {
+            "seq": row["seq"],
+            "name": row["orig_name"],
+            "width": row["width"],
+            "height": row["height"],
+            "sha256": row["sha256"],
+            "url": _share_image_url(token, row["seq"], row["sha256"]),
+        }
+        for row in _share_item_rows(db, share["id"])
+    ]
+    return {
+        **share_dict(share),
+        "created_at": share["created_at"],
+        "frames": frames,
+    }
+
+
+def share_media_path(db: sqlite3.Connection, token: str, seq: int) -> str | None:
+    """公开图片路由取快照路径；链接无效 / 已撤回 / 序号越界均返回 None → 404。"""
+    share = get_share_by_token(db, token)
+    if share is None or share["revoked_at"] is not None:
+        return None
+    row = db.execute(
+        "SELECT snapshot_path FROM share_items WHERE share_id = ? AND seq = ?",
+        (share["id"], seq),
+    ).fetchone()
+    if row is None:
+        return None
+    return row["snapshot_path"]
+
+
+def build_share_detail(db: sqlite3.Connection, share_id: str) -> dict[str, Any] | None:
+    """管理端 API / 页面用的链接详情（含签发条目与公开播放 URL）。"""
+    share = get_share(db, share_id)
+    if share is None:
+        return None
+    view = build_share_view(db, share["token"])
+    items = [
+        {
+            "seq": row["seq"],
+            "frame_id": row["frame_id"],
+            "name": row["orig_name"],
+            "sha256": row["sha256"],
+            "width": row["width"],
+            "height": row["height"],
+            "snapshot_url": _share_image_url(share["token"], row["seq"], row["sha256"]),
+        }
+        for row in _share_item_rows(db, share_id)
+    ]
+    return {"share": share_dict(share), "items": items, "viewer": view}

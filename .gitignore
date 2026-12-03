@@ -10,6 +10,10 @@ venv/
 /data/
 data/
 
+# 本地口令 / 密钥环境文件（docker compose 自动读取 .env，勿提交真实口令）
+.env
+.env.local
+
 # OS / editor
 .DS_Store
 *.log

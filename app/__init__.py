@@ -4,7 +4,9 @@ from __future__ import annotations
 import secrets
 from pathlib import Path
 
-from flask import Flask, jsonify, render_template
+from flask import (
+    Flask, jsonify, redirect, render_template, request, session, url_for,
+)
 
 from . import config as cfg
 from .db import close_db, init_db
@@ -37,6 +39,7 @@ def create_app(config_overrides: dict | None = None) -> Flask:
     data_dir.mkdir(parents=True, exist_ok=True)
     (data_dir / "images" / "frames").mkdir(parents=True, exist_ok=True)
     (data_dir / "images" / "orders").mkdir(parents=True, exist_ok=True)
+    (data_dir / "images" / "shares").mkdir(parents=True, exist_ok=True)
 
     app.config.update(
         SECRET_KEY=_load_secret_key(data_dir),
@@ -45,6 +48,8 @@ def create_app(config_overrides: dict | None = None) -> Flask:
         IMAGES_DIR=data_dir / "images",
         FRAMES_DIR=data_dir / "images" / "frames",
         ORDERS_DIR=data_dir / "images" / "orders",
+        SHARES_DIR=data_dir / "images" / "shares",
+        STUDIO_PASSWORD=cfg.studio_password(),
         MAX_UPLOAD_MB=cfg.MAX_UPLOAD_MB,
         MAX_UPLOAD_BYTES=cfg.MAX_UPLOAD_BYTES,
         MAX_CONTENT_LENGTH=cfg.MAX_UPLOAD_BYTES + 8 * 1024 * 1024,
@@ -63,6 +68,37 @@ def create_app(config_overrides: dict | None = None) -> Flask:
 
     app.register_blueprint(web_bp)
     app.register_blueprint(api_bp)
+
+    # ------------------------------------------------------------------
+    # 工作室口令门禁：镜头管理 / 补拍单 / 看片链接管理及其 API、图片
+    # 一律先登录；健康检查、静态资源、登录页与免登录看片链接公开。
+    # ------------------------------------------------------------------
+    public_endpoints = {
+        "static",
+        "web.healthz",
+        "api.health",
+        "web.login",
+        "web.logout",
+        "web.share_view",
+        "web.share_image",
+    }
+
+    @app.before_request
+    def require_studio_login():
+        if request.endpoint in public_endpoints:
+            return None
+        if session.get("studio_auth"):
+            return None
+        if request.path.startswith("/api/"):
+            return jsonify(
+                error="需要工作室口令登录后才能访问该 API",
+                code="login_required",
+                login_url=url_for("web.login"),
+            ), 401
+        next_target = request.path
+        if request.query_string:
+            next_target += "?" + request.query_string.decode("utf-8", "replace")
+        return redirect(url_for("web.login", next=next_target))
 
     # 友好的错误页 / JSON 错误
     @app.errorhandler(404)

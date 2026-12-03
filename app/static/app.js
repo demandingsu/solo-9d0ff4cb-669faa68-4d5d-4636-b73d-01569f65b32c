@@ -204,16 +204,18 @@
     }
   }
 
-  /* ---------------- 勾选开单：计数 / 全选 / 卡片高亮 ---------------- */
+  /* ---------------- 勾选开单 / 发看片链接：计数 / 全选 / 卡片高亮 ---------------- */
   var checkboxes = Array.prototype.slice.call(document.querySelectorAll(".frame-checkbox"));
   var selectAll = document.getElementById("select-all");
   var countEl = document.getElementById("selected-count");
   var createBtn = document.getElementById("create-order-btn");
+  var createShareBtn = document.getElementById("create-share-btn");
 
   function refreshSelection() {
     var n = checkboxes.filter(function (c) { return c.checked; }).length;
     if (countEl) countEl.textContent = String(n);
     if (createBtn) createBtn.disabled = n === 0;
+    if (createShareBtn) createShareBtn.disabled = n === 0;
     checkboxes.forEach(function (c) {
       var card = c.closest(".frame-card");
       if (card) card.classList.toggle("selected", c.checked);
@@ -231,6 +233,34 @@
     });
   }
   refreshSelection();
+
+  /* ---------------- 看片链接：复制链接（剪贴板 API + 旧浏览器兜底） ---------------- */
+  document.querySelectorAll("[data-copy-link]").forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      var input = document.getElementById(btn.getAttribute("data-copy-link"));
+      var text = input ? input.value : (btn.dataset.linkUrl || "");
+      function done() {
+        var original = btn.textContent;
+        btn.textContent = "已复制 ✓";
+        btn.classList.add("copied");
+        setTimeout(function () { btn.textContent = original; btn.classList.remove("copied"); }, 1600);
+      }
+      function fallback() {
+        if (input) {
+          input.focus();
+          input.select();
+          try { document.execCommand("copy"); done(); } catch (e) { alert("请手动选择并复制链接：\n" + text); }
+        } else {
+          prompt("请复制看片链接：", text);
+        }
+      }
+      if (navigator.clipboard && window.isSecureContext) {
+        navigator.clipboard.writeText(text).then(done).catch(fallback);
+      } else {
+        fallback();
+      }
+    });
+  });
 
   /* ---------------- 画格卡片拖拽调序（失败回退到按钮） ---------------- */
   var strip = document.getElementById("filmstrip");

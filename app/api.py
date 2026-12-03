@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import functools
 
-from flask import Blueprint, jsonify, request
+from flask import Blueprint, jsonify, request, url_for
 
 from . import services as svc
 from .db import get_db
@@ -159,3 +159,63 @@ def order_confirm(order_id: str):
 def order_delete(order_id: str):
     svc.delete_order(get_db(), order_id)
     return jsonify(ok=True)
+
+
+# ---------------- 免登录看片链接（管理 API，同样需要工作室登录） ----------------
+
+def _share_api_dict(share: dict) -> dict:
+    out = dict(share)
+    out["url"] = url_for("web.share_view", token=share["token"], _external=True)
+    return out
+
+
+@bp.get("/shares")
+@api_endpoint
+def share_list():
+    shares = [_share_api_dict(s) for s in svc.list_shares(get_db())]
+    return jsonify(shares=shares)
+
+
+@bp.post("/shares")
+def share_create():
+    payload = request.get_json(silent=True) or {}
+    frame_ids = payload.get("frame_ids") or []
+    if not isinstance(frame_ids, list) or not all(isinstance(x, str) for x in frame_ids):
+        return jsonify(error='请求体需要 {"frame_ids": [frame_id, ...]}'), 400
+    name = payload.get("name") or payload.get("share_name")
+    try:
+        row = svc.create_share(get_db(), name, frame_ids)
+    except svc.ShareSelectionError as exc:
+        # 选中格已被删：明确返回 frames_missing，且服务层未创建任何链接
+        return jsonify(
+            error=str(exc), code="frames_missing", missing=exc.missing
+        ), 400
+    except ValueError as exc:
+        return jsonify(error=str(exc)), 400
+    detail = svc.build_share_detail(get_db(), row["id"])
+    return jsonify(
+        share=_share_api_dict(detail["share"]),
+        items=detail["items"],
+        viewer=detail["viewer"],
+    ), 201
+
+
+@bp.get("/shares/<share_id>")
+@api_endpoint
+def share_detail(share_id: str):
+    detail = svc.build_share_detail(get_db(), share_id)
+    if detail is None:
+        return jsonify(error="看片链接不存在"), 404
+    detail["share"] = _share_api_dict(detail["share"])
+    if detail["viewer"] is not None:
+        detail["viewer"]["url"] = url_for(
+            "web.share_view", token=detail["viewer"]["token"], _external=True
+        )
+    return jsonify(detail)
+
+
+@bp.post("/shares/<share_id>/revoke")
+@api_endpoint
+def share_revoke(share_id: str):
+    share = svc.revoke_share(get_db(), share_id)
+    return jsonify(ok=True, share=_share_api_dict(share))

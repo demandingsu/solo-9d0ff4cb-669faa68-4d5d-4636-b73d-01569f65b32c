@@ -6,7 +6,8 @@ ENV PYTHONUNBUFFERED=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1 \
     DATA_DIR=/app/data \
     HOST=0.0.0.0 \
-    PORT=8000
+    PORT=8000 \
+    STUDIO_PASSWORD=stopmotion-studio
 
 WORKDIR /app
 

@@ -1,10 +1,13 @@
 """SQLite 连接与表结构。
 
-四张核心表：
+六张核心表：
 - frames        当前单镜头的画格（稳定 ID，调序只改 position；换图改 sha/path）
 - orders        补拍单
 - order_items  补拍单的每个目标格，含开单时目标原格快照与逐格补拍照
 - order_refs    每个目标在开单瞬间的紧邻前/后格快照（边界格记录为 NULL）
+- shares        免登录看片链接（随机 token；可单独撤回，撤回后页面/图片即失效）
+- share_items   每条看片链接签发时选中的画格快照（顺序 seq 以签发时为准，
+                照片为独立副本，镜头之后换图/调序/删格均不影响已发链接）
 """
 from __future__ import annotations
 
@@ -65,6 +68,30 @@ CREATE TABLE IF NOT EXISTS order_refs (
     UNIQUE (item_id, role)
 );
 CREATE INDEX IF NOT EXISTS idx_order_refs_item ON order_refs(item_id);
+
+CREATE TABLE IF NOT EXISTS shares (
+    id           TEXT PRIMARY KEY,
+    token        TEXT NOT NULL UNIQUE,
+    name         TEXT NOT NULL DEFAULT '',
+    frame_count  INTEGER NOT NULL DEFAULT 0,
+    created_at   TEXT NOT NULL,
+    revoked_at   TEXT
+);
+
+CREATE TABLE IF NOT EXISTS share_items (
+    id            TEXT PRIMARY KEY,
+    share_id      TEXT NOT NULL
+                  REFERENCES shares(id) ON DELETE CASCADE,
+    seq           INTEGER NOT NULL,
+    frame_id      TEXT NOT NULL,
+    orig_name     TEXT NOT NULL DEFAULT '',
+    snapshot_path TEXT NOT NULL,
+    sha256        TEXT NOT NULL,
+    width         INTEGER NOT NULL DEFAULT 0,
+    height        INTEGER NOT NULL DEFAULT 0,
+    UNIQUE (share_id, seq)
+);
+CREATE INDEX IF NOT EXISTS idx_share_items_share ON share_items(share_id, seq);
 """
 
 

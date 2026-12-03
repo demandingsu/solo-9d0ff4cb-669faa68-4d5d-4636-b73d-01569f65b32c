@@ -12,11 +12,18 @@
   D 边界单 + 调序：边界无邻格、位置互换仍核对通过
   E 持久化：同 DATA_DIR 重建应用（模拟容器重启）数据与订单仍在
   F 纯 HTML 表单流程：上传/开单/逐格上传/确认的 PRG 路径，以及冲突时 409 渲染
+  G 工作室口令门禁 + 免登录看片链接：
+    未登录拦截管理页/API/图片；口令登录与退出；
+    签发即固化选中照片与顺序（乱序提交按签发时镜头位置排序）；
+    签发后换图/调序/删格不影响已发链接；
+    签发时选中格已删 → 400 frames_missing / HTML 提示重选且不发链接；
+    单条撤回 → 页面与图片立即 404，不影响其他链接；重启后记录与快照仍在
 """
 from __future__ import annotations
 
 import hashlib
 import io
+import json
 import os
 import re
 import struct
@@ -27,6 +34,10 @@ from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
+
+# 自测固定工作室口令；每个场景使用独立临时 DATA_DIR，互不影响
+STUDIO_PASS = "selftest-studio-pass-2026"
+os.environ.setdefault("STUDIO_PASSWORD", STUDIO_PASS)
 
 
 # ---------------------------------------------------------------------------
@@ -87,13 +98,26 @@ class Report:
 def fresh_app(report: Report, prefix: str, secret: str = "selftest-secret"):
     data_dir = tempfile.mkdtemp(prefix=prefix)
     os.environ["DATA_DIR"] = data_dir
+    os.environ["STUDIO_PASSWORD"] = STUDIO_PASS
     if secret is None:
         os.environ.pop("SECRET_KEY", None)
     else:
         os.environ["SECRET_KEY"] = secret
     from app import create_app  # 延迟导入，确保 env 先生效
     app = create_app()
-    return app, app.test_client(), data_dir
+    client = app.test_client()
+    # 管理类场景统一走工作室口令登录（Cookie 会话在同一 test client 内保持）
+    login = client.post("/login", data={"password": STUDIO_PASS})
+    assert login.status_code == 302, f"自测客户端登录失败：{login.status_code} {login.data[:200]!r}"
+    return app, client, data_dir
+
+
+def login_client(app, password: str = STUDIO_PASS):
+    """新建一个已登录的 test client（用于重启后的第二个应用实例）。"""
+    c = app.test_client()
+    r = c.post("/login", data={"password": password})
+    assert r.status_code == 302, f"登录失败：{r.status_code}"
+    return c
 
 
 def upload_pngs(client, pngs: list[tuple[str, bytes]], url: str = "/api/frames",
@@ -450,11 +474,12 @@ def scenario_persistence(rep: Report) -> None:
     rep.section("场景 E：同一 DATA_DIR 重建应用（模拟 docker 容器重启）")
     data_dir = tempfile.mkdtemp(prefix="pickup-e-")
     os.environ["DATA_DIR"] = data_dir
+    os.environ["STUDIO_PASSWORD"] = STUDIO_PASS
     os.environ.pop("SECRET_KEY", None)
     from app import create_app
 
     app1 = create_app()
-    c1 = app1.test_client()
+    c1 = login_client(app1)
     pngs = [make_png(32, 32, (100, 100, 200)), make_png(32, 32, (200, 100, 100))]
     upload_pngs(c1, [("p1.png", pngs[0]), ("p2.png", pngs[1])])
     ids = get_ids(c1)
@@ -469,7 +494,7 @@ def scenario_persistence(rep: Report) -> None:
 
     # 模拟重启：新建 app（新连接、读同一数据卷）
     app2 = create_app()
-    c2 = app2.test_client()
+    c2 = login_client(app2)
     state = c2.get("/api/state").get_json()
     rep.check(len(state["frames"]) == 2, "重启后画格仍在")
     rep.check(state["frames"][0]["sha256"] == sha(pngs[0]), "重启后图片哈希一致")
@@ -543,6 +568,291 @@ def scenario_html_flow(rep: Report) -> None:
     rep.check(rmedia.status_code == 404, "不存在的补拍照媒体 → 404")
 
 
+# ---------------------------------------------------------------------------
+# 场景 G：工作室口令门禁 + 免登录看片链接
+# ---------------------------------------------------------------------------
+
+def scenario_auth_shares(rep: Report) -> None:
+    rep.section("场景 G：工作室口令登录门禁 + 看片链接签发/固化/拒发/撤回/持久")
+    app, client, data_dir = fresh_app(rep, "pickup-g-")
+
+    # ---- G1：未登录门禁（纯匿名客户端，全程不登录） ----
+    anon = app.test_client()
+    r = anon.get("/")
+    rep.check(r.status_code == 302 and "/login" in r.headers.get("Location", "")
+              and "next=/" in r.headers["Location"],
+              "未登录 GET / → 302 登录页并带 next=/", r.headers.get("Location", ""))
+    r = anon.get("/orders")
+    rep.check(r.status_code == 302 and "next=/orders" in r.headers.get("Location", ""),
+              "未登录 GET /orders → 302 且 next 指向 /orders", r.headers.get("Location", ""))
+    r = anon.get("/shares")
+    rep.check(r.status_code == 302 and "/login" in r.headers.get("Location", ""),
+              "未登录 GET /shares 管理页 → 302 登录")
+    r = anon.get("/api/state")
+    rep.check(r.status_code == 401 and (r.get_json() or {}).get("code") == "login_required",
+              "未登录 GET /api/state → 401 login_required", str(r.status_code))
+    r = anon.get("/api/orders")
+    rep.check(r.status_code == 401, "未登录 GET /api/orders → 401")
+    r = anon.get("/api/shares")
+    rep.check(r.status_code == 401, "未登录 GET /api/shares → 401")
+    r = anon.post("/api/frames",
+                  data={"images": [(io.BytesIO(make_png(16, 16, (1, 2, 3))), "x.png")]},
+                  content_type="multipart/form-data")
+    rep.check(r.status_code == 401, "未登录 POST /api/frames 上传被门禁拦截 → 401")
+    r = anon.post("/shares/create", data={"frame_ids": ["f_whatever"]})
+    rep.check(r.status_code == 302 and "/login" in r.headers.get("Location", ""),
+              "未登录 POST /shares/create → 302 登录（不执行签发）")
+    r = anon.post("/shares/sh_x/revoke")
+    rep.check(r.status_code == 302 and "/login" in r.headers.get("Location", ""),
+              "未登录 POST 撤回 → 302 登录")
+    r = anon.post("/orders/create", data={"frame_ids": ["f_whatever"]})
+    rep.check(r.status_code == 302, "未登录 POST /orders/create → 302 登录")
+
+    # 公开端点
+    rep.check(anon.get("/healthz").status_code == 200, "/healthz 无需登录（容器健康检查）")
+    rep.check(anon.get("/api/health").status_code == 200, "/api/health 无需登录")
+    rep.check(anon.get("/static/app.css").status_code == 200, "静态 CSS 公开可达")
+    rep.check(anon.get("/static/app.js").status_code == 200, "静态 JS 公开可达")
+    login_html = anon.get("/login").get_data(as_text=True)
+    rep.check(anon.get("/login").status_code == 200
+              and "工作室口令登录" in login_html and 'name="password"' in login_html,
+              "登录页公开渲染，含口令输入框")
+
+    # 错误口令
+    r = anon.post("/login", data={"password": "wrong-password"})
+    rep.check(r.status_code == 401 and "口令不正确" in r.get_data(as_text=True),
+              "错误口令 → 401 并显示中文错误")
+    rep.check(anon.get("/api/state").status_code == 401, "错误口令后仍为未认证状态")
+
+    # 正确口令 + next 回跳（用独立客户端验证开放重定向防护与回跳）
+    nc = app.test_client()
+    r = nc.post("/login", data={"password": STUDIO_PASS, "next": "/orders"})
+    rep.check(r.status_code == 302 and r.headers["Location"].endswith("/orders"),
+              "正确口令登录并按 next 回跳 /orders", r.headers.get("Location", ""))
+    r = nc.post("/login", data={"password": STUDIO_PASS, "next": "//evil.example.com"})
+    rep.check(r.status_code == 302 and r.headers["Location"].endswith("/"),
+              "恶意 next（// 协议相对）被拒，回退首页", r.headers.get("Location", ""))
+    r = nc.post("/logout")
+    rep.check(r.status_code == 302 and "logged_out=1" in r.headers["Location"],
+              "退出登录 → 302 登录页带 logged_out")
+    rep.check(nc.get("/api/state").status_code == 401, "退出后 API 重新要求登录")
+
+    # ---- G2：准备 6 格镜头 ----
+    colors = [(220, 60, 60), (60, 200, 90), (60, 110, 230),
+              (235, 200, 60), (170, 80, 220), (20, 20, 20)]
+    pngs = [make_png(48, 48, c, "gradient" if i % 2 else "checker")
+            for i, c in enumerate(colors)]
+    names = [f"g-{i + 1}.png" for i in range(6)]
+    r = upload_pngs(client, list(zip(names, pngs)))
+    rep.check(r.status_code == 201, "登录态上传 6 张 PNG → 201", str(r.status_code))
+    ids = get_ids(client)
+    rep.check(len(ids) == 6, "镜头共 6 格", str(len(ids)))
+
+    # 管理图片同样受门禁
+    r = anon.get(f"/media/frame/{ids[0]}")
+    rep.check(r.status_code == 302 and "/login" in r.headers.get("Location", ""),
+              "镜头图片 /media/frame 未登录 → 302 登录")
+    r = client.get(f"/media/frame/{ids[0]}")
+    rep.check(r.status_code == 200 and r.data == pngs[0], "登录后镜头图片字节一致")
+
+    # 补拍单及其图片/API 的门禁（顺带建一单）
+    r = client.post("/api/orders", json={"name": "G-门禁补拍单", "frame_ids": [ids[3]]})
+    rep.check(r.status_code == 201, "G 场景开补拍单 → 201")
+    oid_g = r.get_json()["order"]["id"]
+    iid_g = r.get_json()["evaluation"]["items"][0]["id"]
+    rep.check(anon.get(f"/orders/{oid_g}").status_code == 302, "补拍单详情页未登录 → 302")
+    rep.check(anon.get(f"/media/item/{iid_g}/target").status_code == 302,
+              "补拍单快照图片未登录 → 302 登录")
+    rep.check(client.get(f"/media/item/{iid_g}/target").status_code == 200,
+              "登录后补拍单快照图片 → 200")
+
+    # ---- G3：API 签发看片链接（故意乱序提交 ids[2],ids[0],ids[4]） ----
+    public = app.test_client()  # 始终不登录，模拟外部制片
+    r = client.post("/api/shares",
+                    json={"name": "G-看片链接-1", "frame_ids": [ids[2], ids[0], ids[4]]})
+    rep.check(r.status_code == 201, "勾选 3 格签发看片链接 → 201", f"{r.status_code} {r.data[:160]!r}")
+    created = r.get_json()
+    sh = created["share"]
+    token, sid = sh["token"], sh["id"]
+    rep.check(bool(token) and len(token) >= 32 and sh["active"] is True
+              and sh["frame_count"] == 3 and sh["view_path"] == f"/view/{token}",
+              "链接含高熵 token、生效中、3 格、view_path 正确", str(sh))
+    rep.check([it["frame_id"] for it in created["items"]] == [ids[0], ids[2], ids[4]],
+              "乱序提交后按签发时镜头位置排序固化（顺序以签发时为准）",
+              str([it["frame_id"] for it in created["items"]]))
+    rep.check([f["seq"] for f in created["viewer"]["frames"]] == [0, 1, 2],
+              "公开播放条目 seq 为 0..2")
+    rep.check(all(f["url"].startswith(f"/share/{token}/frames/") for f in created["viewer"]["frames"]),
+              "播放帧 URL 全部指向该 token 的公开图片地址")
+
+    # ---- G4：外部访客免登录看片 ----
+    r = public.get(f"/view/{token}")
+    rep.check(r.status_code == 200, "外部访客无 Cookie 打开看片页 → 200")
+    view_html = r.get_data(as_text=True)
+    rep.check("G-看片链接-1" in view_html and "免登录看片链接" in view_html,
+              "看片页渲染链接名与免登录标识")
+    rep.check(all(f"/share/{token}/frames/{seq}" in view_html for seq in range(3)),
+              "看片页（舞台图/画格条/播放器 JSON）引用全部 3 张固化快照图")
+    m = re.search(r'<script id="player-data" type="application/json">(.*?)</script>',
+                  view_html, re.S)
+    player_data = json.loads(m.group(1)) if m else []
+    rep.check(len(player_data) == 3
+              and [f["seq"] for f in player_data] == [0, 1, 2]
+              and all(f["url"].startswith(f"/share/{token}/frames/") for f in player_data),
+              "看片页播放器 JSON 恰好含签发时 3 格且顺序为 0..2")
+    for seq, orig_idx in enumerate((0, 2, 4)):
+        r = public.get(f"/share/{token}/frames/{seq}")
+        rep.check(r.status_code == 200 and r.mimetype == "image/png" and r.data == pngs[orig_idx],
+                  f"公开图片 seq={seq} 字节 == 签发时第 {orig_idx + 1} 格原图",
+                  f"status={r.status_code} len={len(r.data)}")
+    rep.check(public.get("/view/totally-unknown-token").status_code == 404,
+              "未知 token 看片页 → 404")
+    rep.check(public.get("/share/totally-unknown-token/frames/0").status_code == 404,
+              "未知 token 图片 → 404")
+    rep.check(public.get(f"/share/{token}/frames/9").status_code == 404,
+              "序号越界图片 → 404")
+
+    # ---- G5：签发后镜头换图 / 调序 / 删格，已发链接仍播原样 ----
+    r = client.post("/api/frames/reorder", json={"ids": list(reversed(ids))})
+    rep.check(r.status_code == 200, "签发后把镜头完全反转调序 → 200")
+    new0 = make_png(48, 48, (1, 2, 3), "gradient")
+    r = client.post(f"/api/frames/{ids[0]}/replace",
+                    data={"image": (io.BytesIO(new0), "g-1-replaced.png")},
+                    content_type="multipart/form-data")
+    rep.check(r.status_code == 200, "签发后更换选中格 ids[0] 的照片 → 200")
+    r = client.delete(f"/api/frames/{ids[4]}")
+    rep.check(r.status_code == 200, "签发后删除选中格 ids[4] → 200")
+    for seq, orig_idx in enumerate((0, 2, 4)):
+        r = public.get(f"/share/{token}/frames/{seq}")
+        rep.check(r.data == pngs[orig_idx],
+                  f"镜头变更后已发链接 seq={seq} 仍是签发原样（换图/调序/删格均不影响）")
+    r = public.get(f"/view/{token}")
+    rep.check(r.status_code == 200 and "1 / 3" in r.get_data(as_text=True),
+              "镜头大改后看片页仍 200 且计数器为 1 / 3")
+    rep.check(client.get(f"/media/frame/{ids[0]}").data == new0,
+              "对照：当前镜头 ids[0] 确实已是换入的新照片")
+
+    # ---- G6：签发时选中格已被删 → 提示重选且这次不发链接 ----
+    r = client.post("/api/shares",
+                    json={"name": "应拒发", "frame_ids": [ids[1], ids[4]]})
+    body = r.get_json()
+    rep.check(r.status_code == 400 and body.get("code") == "frames_missing"
+              and ids[4] in (body.get("missing") or []),
+              "含已删格的 API 签发 → 400 frames_missing 并回传缺失 ID", f"{r.status_code} {body}")
+    rep.check(len(client.get("/api/shares").get_json()["shares"]) == 1,
+              "拒发后链接总数仍为 1（本次不发链接）")
+
+    r = client.post("/shares/create",
+                   data={"share_name": "HTML应拒发", "frame_ids": [ids[1], ids[4]]},
+                   follow_redirects=True)
+    reject_html = r.get_data(as_text=True)
+    rep.check(r.status_code == 200
+              and "请返回镜头页重新勾选" in reject_html
+              and "本次未生成看片链接" in reject_html,
+              "HTML 签发遇已删格 → 回镜头页明确提示重选、声明未生成链接")
+    rep.check(len(client.get("/api/shares").get_json()["shares"]) == 1,
+              "HTML 拒发后链接总数仍为 1")
+
+    r = client.post("/shares/create", data={"share_name": "空选择"}, follow_redirects=True)
+    rep.check("请至少勾选一个画格再发看片链接" in r.get_data(as_text=True),
+              "空勾选 HTML 签发 → 提示至少勾选一格")
+    r = client.post("/api/shares", json={"frame_ids": "not-a-list"})
+    rep.check(r.status_code == 400, "API frame_ids 非列表 → 400")
+    r = client.post("/api/shares", json={"frame_ids": []})
+    rep.check(r.status_code == 400, "API 空列表签发 → 400")
+
+    # ---- G7：HTML 正常签发第二条 + 管理页元素 ----
+    r = client.post("/shares/create",
+                    data={"share_name": "G-HTML链接-2", "frame_ids": [ids[1], ids[2]]},
+                    follow_redirects=True)
+    mgmt = r.get_data(as_text=True)
+    rep.check(r.status_code == 200 and "G-HTML链接-2" in mgmt
+              and "复制链接" in mgmt and "打开看片页" in mgmt
+              and "撤回此链接" in mgmt and "/view/" in mgmt,
+              "HTML 签发后落地「看片链接」管理页，含 URL/复制/打开/撤回")
+    shares_now = client.get("/api/shares").get_json()["shares"]
+    rep.check(len(shares_now) == 2, "现有 2 条链接")
+    s2 = next(s for s in shares_now if s["name"] == "G-HTML链接-2")
+    token2, sid2 = s2["token"], s2["id"]
+
+    # 第二条签发于调序+删格之后：当前顺序为 [ids[5],ids[3],ids[2],ids[1],ids[0]]，
+    # 选中 ids[1]/ids[2] 按位置排序应为 [ids[2], ids[1]]
+    d2 = client.get(f"/api/shares/{sid2}").get_json()
+    rep.check([it["frame_id"] for it in d2["items"]] == [ids[2], ids[1]],
+              "第二条顺序以其签发时镜头位置为准（调序后的新顺序）",
+              str([it["frame_id"] for it in d2["items"]]))
+    rep.check(public.get(f"/view/{token2}").status_code == 200, "第二条链接免登录可看")
+    rep.check(public.get(f"/share/{token2}/frames/0").data == pngs[2]
+              and public.get(f"/share/{token2}/frames/1").data == pngs[1],
+              "第二条两张快照字节与签发时原图一致（顺序 ids[2]→ids[1]）")
+
+    # ---- G8：单独撤回第一条 → 页面与图片立即失效；第二条不受影响 ----
+    r = client.post(f"/api/shares/{sid}/revoke")
+    rb = r.get_json()
+    rep.check(r.status_code == 200 and rb["ok"] is True
+              and rb["share"]["active"] is False and bool(rb["share"]["revoked_at"]),
+              "API 撤回第一条 → 200，active=false 且记录撤回时间")
+    r = public.get(f"/view/{token}")
+    rep.check(r.status_code == 404 and "看片链接已失效" in r.get_data(as_text=True),
+              "撤回后第一条看片页 → 404 失效页")
+    for seq in range(3):
+        rep.check(public.get(f"/share/{token}/frames/{seq}").status_code == 404,
+                  f"撤回后第一条图片 seq={seq} 地址 → 404 立即失效")
+    rep.check(public.get(f"/view/{token2}").status_code == 200,
+              "撤回第一条不影响第二条页面")
+    rep.check(public.get(f"/share/{token2}/frames/0").status_code == 200,
+              "撤回第一条不影响第二条图片")
+
+    # HTML 表单撤回第二条（先不跟随，检查 302；再 GET 管理页检查 flash/徽章/按钮）
+    r = client.post(f"/shares/{sid2}/revoke")
+    rep.check(r.status_code == 302 and r.headers["Location"].endswith("/shares"),
+              "HTML 撤回表单 → 302 回 /shares")
+    mgmt_after = client.get("/shares").get_data(as_text=True)
+    rep.check("该看片链接已撤回：它的看片页面与全部图片地址随即失效。" in mgmt_after,
+              "管理页显示撤回成功 flash")
+    rep.check(mgmt_after.count('badge-conflict">已撤回') == 2,
+              "管理页列出 2 个「已撤回」徽章", str(mgmt_after.count('badge-conflict">已撤回')))
+    rep.check("撤回此链接" not in mgmt_after, "全部链接撤回后页面不再有撤回按钮")
+    rep.check(public.get(f"/view/{token2}").status_code == 404
+              and public.get(f"/share/{token2}/frames/1").status_code == 404,
+              "HTML 撤回第二条后其页面与图片立即 404")
+
+    # 异常与幂等
+    rep.check(client.post("/api/shares/sh_does_not_exist/revoke").status_code == 404,
+              "API 撤回不存在的链接 → 404")
+    rep.check(client.post("/shares/sh_does_not_exist/revoke").status_code == 404,
+              "HTML 撤回不存在的链接 → 404")
+    rep.check(client.post(f"/api/shares/{sid}/revoke").status_code == 200,
+              "对已撤回链接重复撤回（幂等）→ 200")
+    r = anon.get(f"/view/{token}")
+    rep.check(r.status_code == 404, "匿名客户端同样无法再打开已撤回链接")
+
+    # ---- G9：重启（同 DATA_DIR 新应用）后链接记录、撤回状态与快照仍在 ----
+    from app import create_app
+    app2 = create_app()
+    c2_anon = app2.test_client()
+    rep.check(c2_anon.get("/api/shares").status_code == 401,
+              "重启后门禁依然生效（未登录 401）")
+    c2 = login_client(app2)
+    rows2 = c2.get("/api/shares").get_json()["shares"]
+    rep.check(len(rows2) == 2 and all(s["active"] is False for s in rows2),
+              "重启后 2 条链接与全部已撤回状态持久化")
+    snapshot_root = Path(data_dir) / "images" / "shares"
+    rep.check(snapshot_root.is_dir() and any(snapshot_root.iterdir()),
+              "看片链接快照目录及副本文件已落盘")
+    # 重启后新签发一条活动链接，新进程的公开路由仍能读盘播放
+    r = c2.post("/api/shares", json={"name": "G-重启后新链", "frame_ids": [ids[1]]})
+    rep.check(r.status_code == 201, "重启后登录态仍可签发新链接 → 201")
+    t3 = r.get_json()["share"]["token"]
+    pub2 = app2.test_client()
+    r = pub2.get(f"/view/{t3}")
+    rep.check(r.status_code == 200 and "G-重启后新链" in r.get_data(as_text=True),
+              "重启后新链接免登录页面 200")
+    r = pub2.get(f"/share/{t3}/frames/0")
+    rep.check(r.status_code == 200 and r.data == pngs[1],
+              "重启后新链接快照字节 == 原图（快照文件跨进程可读）")
+
+
 def main() -> int:
     rep = Report()
     scenario_happy(rep)
@@ -551,6 +861,7 @@ def main() -> int:
     scenario_boundary_reorder(rep)
     scenario_persistence(rep)
     scenario_html_flow(rep)
+    scenario_auth_shares(rep)
 
     print(f"\n{'#' * 72}\n自测汇总：通过 {rep.passed} 项，失败 {rep.failed} 项")
     if rep.failures:

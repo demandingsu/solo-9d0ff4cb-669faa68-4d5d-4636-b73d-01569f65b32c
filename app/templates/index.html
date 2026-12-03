@@ -7,11 +7,18 @@
     <p class="lede">
       上传 PNG 排成可播放的画格；剪辑师可增删、调序。勾选要补拍的几格开补拍单，
       系统会留存当时各目标格与紧邻前后格的照片，供摄影师照着前后画面接动作。
+      粗剪还在改时，也可勾选画格直接签发一条<b>免登录看片链接</b>：链接只播签发时选中的照片与顺序，
+      之后换图、调序、删格都不影响已发链接，且可在「看片链接」页单独撤回。
     </p>
   </div>
-  <a class="btn btn-ghost" href="{{ url_for('web.order_list') }}">
-    补拍单列表{% if order_count %}<span class="count-badge">{{ order_count }}</span>{% endif %}
-  </a>
+  <div class="page-head-actions">
+    <a class="btn btn-ghost" href="{{ url_for('web.share_list') }}">
+      看片链接管理
+    </a>
+    <a class="btn btn-ghost" href="{{ url_for('web.order_list') }}">
+      补拍单列表{% if order_count %}<span class="count-badge">{{ order_count }}</span>{% endif %}
+    </a>
+  </div>
 </section>
 
 <section class="card upload-card">
@@ -38,17 +45,30 @@
 {% if frame_views %}
   {% include "_player.html" %}
 
-  <form id="order-form" method="post" action="{{ url_for('web.order_create') }}">
+  <form id="select-form" method="post" action="{{ url_for('web.order_create') }}">
     <div class="select-bar">
       <label class="select-all">
         <input type="checkbox" id="select-all"> 全选
       </label>
       <span class="select-count">已勾 <strong id="selected-count">0</strong> / {{ frame_views|length }} 格</span>
       <input type="text" name="name" class="order-name-input" maxlength="80"
-             placeholder="补拍单名称（可选，默认自动编号）">
+             placeholder="补拍单名称（开单时用，可选）">
+      <input type="text" name="share_name" class="order-name-input share-name-input" maxlength="80"
+             placeholder="看片链接名称（发链接时用，可选）">
       <button class="btn btn-accent" type="submit" id="create-order-btn" disabled>
         勾选格开补拍单
       </button>
+      <button class="btn btn-share" type="submit" id="create-share-btn"
+              formaction="{{ url_for('web.share_create') }}" disabled
+              title="把勾选格按当前顺序复制成免登录看片链接；签发后镜头改动不影响该链接">
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor"
+             stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/>
+          <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>
+        </svg>
+        发免登录看片链接
+      </button>
+      <a class="select-manage-link" href="{{ url_for('web.share_list') }}">已发链接管理 / 撤回 →</a>
     </div>
   </form>
 
@@ -61,9 +81,9 @@
           <img src="{{ f.url }}" alt="第 {{ loop.index }} 格：{{ f.name }}" loading="lazy">
         </button>
         <span class="frame-index">{{ loop.index }}</span>
-        <label class="frame-check" title="勾选此格开补拍单">
+        <label class="frame-check" title="勾选此格（开补拍单 / 发看片链接）">
           <input type="checkbox" name="frame_ids" value="{{ f.id }}"
-                 form="order-form" class="frame-checkbox" aria-label="勾选第 {{ loop.index }} 格">
+                 form="select-form" class="frame-checkbox" aria-label="勾选第 {{ loop.index }} 格">
           <span>勾选</span>
         </label>
       </div>

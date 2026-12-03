@@ -868,3 +868,132 @@ code {
   .filmstrip { grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; }
   .reshoot-preview { width: 100%; }
 }
+
+/* ============================================================
+   工作室口令登录 / 看片链接（v2 新增）
+   ============================================================ */
+.page-head-actions { display: flex; gap: 10px; flex-shrink: 0; flex-wrap: wrap; }
+
+/* 选择条上的第二个动作：发看片链接（青蓝，区别于琥珀色开单） */
+.btn-share {
+  color: #04121f;
+  background: linear-gradient(180deg, #7dd3fc, #38bdf8);
+  box-shadow: 0 6px 18px rgba(56, 189, 248, 0.28);
+}
+.btn-share:hover:not(:disabled) { box-shadow: 0 8px 22px rgba(56, 189, 248, 0.42); }
+.share-name-input { flex: 1 1 180px; }
+.select-manage-link {
+  margin-left: auto;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.select-manage-link:hover { color: var(--blue); text-decoration: none; }
+
+/* 顶栏退出按钮（重置 button 默认样式，伪装成 nav-link） */
+.nav-logout-form { margin: 0; display: inline-flex; }
+button.nav-logout {
+  font-family: inherit;
+  font-size: 14.5px;
+  font-weight: 600;
+  cursor: pointer;
+  background: transparent;
+  border: 1px solid transparent;
+}
+button.nav-logout:hover { color: var(--text); background: var(--card-2); text-decoration: none; }
+
+/* ---------------- 登录页（独立布局，不套管理顶栏） ---------------- */
+.login-page {
+  min-height: 100vh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 28px 16px;
+}
+.login-wrap { width: 100%; max-width: 460px; }
+.login-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 30px 30px 26px;
+}
+.login-brand { display: flex; align-items: center; gap: 14px; margin-bottom: 2px; }
+.login-brand strong { display: block; font-size: 20px; letter-spacing: 0.5px; }
+.login-brand small { display: block; color: var(--faint); font-size: 11.5px; letter-spacing: 0.6px; }
+.login-card h1 { font-size: 22px; font-weight: 800; }
+.login-sub { color: var(--muted); font-size: 13.5px; }
+.login-flash { margin: 0; }
+.login-label { font-size: 13.5px; font-weight: 700; color: var(--text); margin-top: 4px; }
+.login-input {
+  width: 100%;
+  background: var(--card-2);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  color: var(--text);
+  padding: 12px 14px;
+  font-family: inherit;
+  font-size: 15px;
+}
+.login-input:focus { outline: none; border-color: var(--amber); box-shadow: 0 0 0 3px rgba(245, 165, 36, 0.16); }
+.login-submit { width: 100%; margin-top: 4px; }
+.login-note { text-align: center; font-size: 12.5px; color: var(--faint); }
+
+/* ---------------- 看片链接管理列表 ---------------- */
+.share-list { display: flex; flex-direction: column; gap: 12px; }
+.share-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 18px;
+  padding: 16px 20px;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease, opacity 0.15s ease;
+}
+.share-row.is-new {
+  border-color: rgba(52, 211, 153, 0.55);
+  box-shadow: 0 0 0 1px rgba(52, 211, 153, 0.28), var(--shadow);
+}
+.share-row.is-revoked { opacity: 0.72; }
+.share-main { flex: 1; min-width: 0; }
+.share-title-line { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.share-name { font-size: 16.5px; font-weight: 800; color: var(--text); }
+.share-meta { color: var(--muted); font-size: 13px; }
+.share-url-row { display: flex; gap: 8px; align-items: center; margin-top: 10px; flex-wrap: wrap; }
+.share-url-input {
+  flex: 1 1 320px;
+  min-width: 220px;
+  background: #0d1016;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  color: var(--text);
+  padding: 9px 12px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12.5px;
+}
+.share-url-input:focus { outline: none; border-color: var(--blue); box-shadow: 0 0 0 3px var(--blue-bg); }
+.share-url-input:disabled { color: var(--faint); text-decoration: line-through; }
+.share-token { margin-top: 7px; }
+.share-dead-hint { color: #fca5a5; font-size: 13px; font-weight: 700; }
+.share-actions { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+.btn.copied { background: linear-gradient(180deg, #4adea6, var(--green)) !important; color: #04140d !important; border-color: transparent; }
+
+/* ---------------- 免登录看片页 / 失效页 ---------------- */
+.share-page { background:
+  radial-gradient(1100px 520px at 85% -12%, var(--bg-glow) 0%, rgba(27, 34, 48, 0) 60%),
+  radial-gradient(900px 480px at -10% 0%, #12202a 0%, rgba(18, 32, 42, 0) 55%),
+  var(--bg);
+}
+.share-topbar .badge { flex-shrink: 0; }
+.share-container { max-width: 1180px; }
+.share-notice { margin-bottom: 18px; }
+.share-closed-card { max-width: 620px; margin: 8vh auto 0; }
+
+@media (max-width: 720px) {
+  .login-card { padding: 24px 20px 20px; }
+  .share-row { flex-direction: column; align-items: stretch; }
+  .share-actions { justify-content: flex-end; }
+  .share-topbar .badge-lg { display: none; }
+  .select-manage-link { margin-left: 0; width: 100%; }
+  .page-head-actions { width: 100%; }
+  .page-head-actions .btn { flex: 1; }
+}

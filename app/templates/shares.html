@@ -1,0 +1,69 @@
+{% extends "base.html" %}
+{% block title %}看片链接 · 定格补拍台{% endblock %}
+{% block content %}
+<section class="page-head">
+  <div class="page-head-text">
+    <h1>免登录看片链接</h1>
+    <p class="lede">
+      在当前镜头页勾选画格后点「发免登录看片链接」。每条链接在签发瞬间复制所选照片、
+      并把顺序固定为签发时的镜头顺序；此后镜头换图、调序或删格都不影响已发链接。
+      每条链接可单独撤回，撤回后它的看片页面与全部图片地址立即失效。
+    </p>
+  </div>
+  <a class="btn btn-primary" href="{{ url_for('web.index') }}">回镜头页勾选发链接</a>
+</section>
+
+{% if shares %}
+<div class="share-list">
+  {% for s in shares %}
+  <article class="card share-row {{ 'is-revoked' if s.revoked_at else '' }} {{ 'is-new' if new_id == s.id else '' }}"
+           id="share-{{ s.id }}">
+    <div class="share-main">
+      <div class="share-title-line">
+        <strong class="share-name">{{ s.name }}</strong>
+        {% if s.revoked_at %}
+          <span class="badge badge-conflict">已撤回 · {{ s.revoked_at }}</span>
+        {% else %}
+          <span class="badge badge-confirmed">生效中</span>
+        {% endif %}
+        <span class="share-meta">{{ s.frame_count }} 格 · 签发于 {{ s.created_at }}</span>
+      </div>
+      <div class="share-url-row">
+        <input class="share-url-input" id="share-url-{{ s.id }}" readonly
+               value="{{ url_for('web.share_view', token=s.token, _external=True) }}"
+               {% if s.revoked_at %}disabled aria-disabled="true"{% endif %}
+               onfocus="this.select()">
+        {% if not s.revoked_at %}
+          <button type="button" class="btn btn-ghost btn-sm" data-copy-link="share-url-{{ s.id }}">
+            复制链接
+          </button>
+          <a class="btn btn-ghost btn-sm"
+             href="{{ url_for('web.share_view', token=s.token) }}" target="_blank" rel="noopener">
+            打开看片页 ↗
+          </a>
+        {% else %}
+          <span class="share-dead-hint">页面与图片地址已失效</span>
+        {% endif %}
+      </div>
+      <p class="share-token mono">token: {{ s.token[:16] }}…</p>
+    </div>
+    <div class="share-actions">
+      {% if not s.revoked_at %}
+      <form method="post" action="{{ url_for('web.share_revoke', share_id=s.id) }}"
+            onsubmit="return confirm('撤回看片链接「{{ s.name }}」？\n\n撤回后 /view 页面与该链接的全部图片地址立即失效，且不能恢复；如需再次分享请重新签发。');">
+        <button class="btn btn-danger-ghost btn-sm" type="submit">撤回此链接</button>
+      </form>
+      {% endif %}
+    </div>
+  </article>
+  {% endfor %}
+</div>
+{% else %}
+  <section class="card empty-state">
+    <div class="empty-icon" aria-hidden="true">🔗</div>
+    <h2>还没有看片链接</h2>
+    <p>在当前镜头页勾选若干画格，点击「发免登录看片链接」，即可把固化的片段发给外部制片，无需工作室口令。</p>
+    <a class="btn btn-primary" href="{{ url_for('web.index') }}">前往当前镜头勾选</a>
+  </section>
+{% endif %}
+{% endblock %}

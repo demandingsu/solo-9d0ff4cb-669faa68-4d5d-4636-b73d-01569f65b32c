@@ -10,6 +10,16 @@ from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
+# 工作室口令默认值：Docker Compose 通过 STUDIO_PASSWORD 注入（见 docker-compose.yml）。
+# 未设置环境变量时本地 `python run.py` 使用此默认口令，保证开箱可用；
+# 生产/交付环境应在 Compose 或 .env 中改成自己的口令。
+DEFAULT_STUDIO_PASSWORD = "stopmotion-studio"
+
+
+def studio_password() -> str:
+    """本次进程生效的工作室口令（环境变量优先，空值回退默认）。"""
+    return os.environ.get("STUDIO_PASSWORD") or DEFAULT_STUDIO_PASSWORD
+
 
 def _env_int(name: str, default: int) -> int:
     try:
@@ -34,8 +44,9 @@ SECRET_KEY_FILE = DATA_DIR / "secret_key"
 IMAGES_DIR = DATA_DIR / "images"
 FRAMES_DIR = IMAGES_DIR / "frames"
 ORDERS_DIR = IMAGES_DIR / "orders"
+SHARES_DIR = IMAGES_DIR / "shares"
 
-ALL_DIRS = (DATA_DIR, IMAGES_DIR, FRAMES_DIR, ORDERS_DIR)
+ALL_DIRS = (DATA_DIR, IMAGES_DIR, FRAMES_DIR, ORDERS_DIR, SHARES_DIR)
 
 
 def ensure_dirs() -> None:

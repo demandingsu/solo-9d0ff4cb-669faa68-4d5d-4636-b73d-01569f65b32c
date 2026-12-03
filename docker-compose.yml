@@ -10,11 +10,18 @@ services:
     environment:
       # 留空时应用会在数据卷内自动生成并持久化 SECRET_KEY
       SECRET_KEY: "${SECRET_KEY:-}"
+      # 工作室口令：镜头管理、补拍单、看片链接管理及其 API 与图片，
+      # 均须先在 /login 输入此口令（会话 Cookie 登录）。
+      # 改口令方式：直接改下面的默认值，或在宿主机 .env / shell 中设置
+      # STUDIO_PASSWORD（例如 `STUDIO_PASSWORD=你的口令 docker compose up -d`）。
+      # 免登录看片链接 /view/<token> 与 /share/<token>/... 不使用此口令，
+      # 凭不可猜测的随机 token 访问，且可在「看片链接」页单独撤回。
+      STUDIO_PASSWORD: "${STUDIO_PASSWORD:-stopmotion-studio}"
       DATA_DIR: /app/data
       HOST: 0.0.0.0
       PORT: "8000"
       MAX_UPLOAD_MB: "64"
     volumes:
-      # 宿主机 ./data 保存数据库与全部图片（含开单快照），重建容器不丢数据
+      # 宿主机 ./data 保存数据库与全部图片（含开单快照、看片链接快照），重建容器不丢数据
       - ./data:/app/data
     restart: unless-stopped

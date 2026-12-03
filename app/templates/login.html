@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>工作室登录 · 定格补拍台</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23f5a524'/%3E%3Crect x='6' y='9' width='20' height='14' rx='2' fill='%2314161a'/%3E%3Crect x='8' y='11' width='3' height='2.4' fill='%23f5a524'/%3E%3Crect x='8' y='15' width='3' height='2.4' fill='%23f5a524'/%3E%3Crect x='8' y='19' width='3' height='2.4' fill='%23f5a524'/%3E%3Crect x='21' y='11' width='3' height='2.4' fill='%23f5a524'/%3E%3Crect x='21' y='15' width='3' height='2.4' fill='%23f5a524'/%3E%3Crect x='21' y='19' width='3' height='2.4' fill='%23f5a524'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="{{ url_for('static', filename='app.css') }}">
+</head>
+<body class="login-page">
+  <main class="login-wrap">
+    <form class="card login-card" method="post" action="{{ url_for('web.login') }}">
+      <div class="login-brand">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 32 32" width="42" height="42">
+            <rect width="32" height="32" rx="7" fill="#f5a524"/>
+            <rect x="6" y="9" width="20" height="14" rx="2" fill="#14161a"/>
+            <g fill="#f5a524">
+              <rect x="8" y="11" width="3" height="2.4"/><rect x="8" y="15" width="3" height="2.4"/><rect x="8" y="19" width="3" height="2.4"/>
+              <rect x="21" y="11" width="3" height="2.4"/><rect x="21" y="15" width="3" height="2.4"/><rect x="21" y="19" width="3" height="2.4"/>
+            </g>
+          </svg>
+        </span>
+        <div>
+          <strong>定格补拍台</strong>
+          <small>Stop-Motion Pickup Desk</small>
+        </div>
+      </div>
+
+      <h1>工作室口令登录</h1>
+      <p class="login-sub">
+        镜头管理、补拍单、看片链接管理，以及它们的 API 与图片，
+        都需要输入工作室口令后才能访问。外部制片拿到的免登录看片链接不受此限制。
+      </p>
+
+      {% if error %}
+        <div class="flash flash-error login-flash" role="alert">
+          <span class="flash-dot" aria-hidden="true"></span>{{ error }}
+        </div>
+      {% endif %}
+      {% if logged_out %}
+        <div class="flash flash-success login-flash" role="status">
+          <span class="flash-dot" aria-hidden="true"></span>已退出工作室登录。
+        </div>
+      {% endif %}
+
+      <input type="hidden" name="next" value="{{ next_url }}">
+      <label class="login-label" for="password">工作室口令</label>
+      <input class="login-input" id="password" name="password" type="password"
+             autocomplete="current-password" autofocus required
+             placeholder="请输入 STUDIO_PASSWORD">
+      <button class="btn btn-primary btn-large login-submit" type="submit">登录</button>
+      <p class="login-note">
+        口令在 <code>docker-compose.yml</code> 的
+        <code>STUDIO_PASSWORD</code> 中配置（也可用环境变量覆盖）。
+      </p>
+    </form>
+  </main>
+</body>
+</html>

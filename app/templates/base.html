@@ -28,6 +28,10 @@
     <nav class="nav">
       <a href="{{ url_for('web.index') }}" class="nav-link {{ 'active' if request.endpoint == 'web.index' else '' }}">当前镜头</a>
       <a href="{{ url_for('web.order_list') }}" class="nav-link {{ 'active' if request.endpoint in ('web.order_list', 'web.order_detail') else '' }}">补拍单</a>
+      <a href="{{ url_for('web.share_list') }}" class="nav-link {{ 'active' if request.endpoint == 'web.share_list' else '' }}">看片链接</a>
+      <form method="post" action="{{ url_for('web.logout') }}" class="nav-logout-form">
+        <button type="submit" class="nav-link nav-logout" title="退出工作室口令登录">退出登录</button>
+      </form>
     </nav>
   </header>
 
@@ -47,8 +51,8 @@
   </main>
 
   <footer class="footer">
-    <span>Flask + SQLite · PNG 画格与补拍单快照保存在数据目录</span>
-    <span>Docker Compose：<code>docker compose up --build</code> → http://localhost:8000</span>
+    <span>Flask + SQLite · PNG 画格、补拍单快照与看片链接快照保存在数据目录</span>
+    <span>Docker Compose：<code>docker compose up --build</code> → http://localhost:8000 · 口令见 <code>STUDIO_PASSWORD</code></span>
   </footer>
 
   <script src="{{ url_for('static', filename='app.js') }}"></script>

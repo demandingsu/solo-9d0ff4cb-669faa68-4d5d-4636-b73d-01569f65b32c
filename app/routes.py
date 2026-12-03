@@ -2,10 +2,11 @@
 from __future__ import annotations
 
 import logging
+import secrets
 
 from flask import (
-    Blueprint, abort, flash, redirect, render_template, request,
-    send_file, url_for,
+    Blueprint, abort, current_app, flash, make_response, redirect,
+    render_template, request, send_file, session, url_for,
 )
 
 from . import services as svc
@@ -20,6 +21,22 @@ def _redirect_back(default_endpoint: str = "web.index"):
     return redirect(request.referrer or url_for(default_endpoint))
 
 
+def _is_safe_next(target: str | None) -> bool:
+    """登录回跳只允许站内相对路径，防止开放重定向。"""
+    if not target:
+        return False
+    if not target.startswith("/"):
+        return False
+    if target.startswith("//") or target.startswith("/\\"):
+        return False
+    return True
+
+
+def _studio_password_ok(candidate: str) -> bool:
+    expected = current_app.config.get("STUDIO_PASSWORD") or ""
+    return bool(expected) and secrets.compare_digest(candidate or "", expected)
+
+
 # ---------------------------------------------------------------------------
 # 健康检查
 # ---------------------------------------------------------------------------
@@ -29,6 +46,48 @@ def healthz():
     db = get_db()
     db.execute("SELECT 1").fetchone()
     return {"ok": True, "service": "stopmotion-pickup"}
+
+
+# ---------------------------------------------------------------------------
+# 工作室口令登录 / 退出
+# ---------------------------------------------------------------------------
+
+@bp.route("/login", methods=["GET", "POST"])
+def login():
+    if request.method == "GET":
+        if session.get("studio_auth"):
+            return redirect(url_for("web.index"))
+        return render_template(
+            "login.html",
+            next_url=request.args.get("next", ""),
+            error=None,
+            logged_out=request.args.get("logged_out") == "1",
+        )
+
+    next_url = request.form.get("next") or request.args.get("next") or ""
+    if _studio_password_ok(request.form.get("password", "")):
+        # 换发会话，避免固定会话
+        session.clear()
+        session["studio_auth"] = True
+        if _is_safe_next(next_url):
+            return redirect(next_url)
+        return redirect(url_for("web.index"))
+    logger.warning("工作室口令登录失败（来自 %s）", request.remote_addr)
+    return (
+        render_template(
+            "login.html",
+            next_url=next_url,
+            error="工作室口令不正确，请重试。",
+            logged_out=False,
+        ),
+        401,
+    )
+
+
+@bp.post("/logout")
+def logout():
+    session.clear()
+    return redirect(url_for("web.login") + "?logged_out=1")
 
 
 # ---------------------------------------------------------------------------
@@ -253,3 +312,73 @@ def media_ref_snapshot(ref_id: str):
     if row is None or not row["snapshot_path"]:
         abort(404)
     return send_file(row["snapshot_path"], mimetype="image/png", conditional=True)
+
+
+# ---------------------------------------------------------------------------
+# 免登录看片链接（管理端需工作室登录；/view 与 /share 图片公开但凭 token）
+# ---------------------------------------------------------------------------
+
+@bp.post("/shares/create")
+def share_create():
+    frame_ids = request.form.getlist("frame_ids")
+    # 镜头页选择条上两个名称输入框：看片名称用 share_name，兜底复用 name
+    name = request.form.get("share_name", "") or request.form.get("name", "")
+    try:
+        share = svc.create_share(get_db(), name, frame_ids)
+    except svc.ShareSelectionError as exc:
+        logger.warning("看片链接签发被拒：%s", exc)
+        flash(str(exc), "error")
+        return redirect(url_for("web.index"))
+    except ValueError as exc:
+        flash(str(exc), "error")
+        return redirect(url_for("web.index"))
+    flash(
+        f"看片链接已签发：仅含选中的 {share['frame_count']} 格，"
+        "照片与顺序已按签发时固化；可在「看片链接」页复制链接或单独撤回。",
+        "success",
+    )
+    return redirect(url_for("web.share_list", created=share["id"]))
+
+
+@bp.get("/shares")
+def share_list():
+    shares = svc.list_shares(get_db())
+    return render_template(
+        "shares.html",
+        shares=shares,
+        new_id=request.args.get("created"),
+    )
+
+
+@bp.post("/shares/<share_id>/revoke")
+def share_revoke(share_id: str):
+    try:
+        svc.revoke_share(get_db(), share_id)
+    except LookupError:
+        abort(404)
+    flash("该看片链接已撤回：它的看片页面与全部图片地址随即失效。", "success")
+    return redirect(url_for("web.share_list"))
+
+
+@bp.get("/view/<token>")
+def share_view(token: str):
+    share = svc.build_share_view(get_db(), token)
+    if share is None:
+        # 不存在或已撤回：对外统一为「链接已失效」，不区分原因
+        return render_template("share_closed.html"), 404
+    response = make_response(
+        render_template("share_view.html", share=share, player_frames=share["frames"])
+    )
+    # 撤回后浏览器/代理不得继续使用缓存的看片页
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+@bp.get("/share/<token>/frames/<int:seq>")
+def share_image(token: str, seq: int):
+    path = svc.share_media_path(get_db(), token, seq)
+    if path is None:
+        abort(404)
+    response = send_file(path, mimetype="image/png", conditional=True)
+    response.headers["Cache-Control"] = "no-store"
+    return response
